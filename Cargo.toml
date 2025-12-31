@@ -1,0 +1,14 @@
+[package]
+name = "killer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5.4", features = ["derive"] }
+crossterm = "0.27"
+fuzzy-matcher = "0.3"
+netstat2 = "0.9"
+nix = { version = "0.28", features = ["signal"] }
+ratatui = "0.26"
+sysinfo = "0.29"
