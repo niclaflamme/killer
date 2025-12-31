@@ -12,7 +12,8 @@ use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid as NixPid;
 use ratatui::{
     prelude::*,
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
+    text::{Line, Span},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
 };
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Write};
@@ -27,12 +28,21 @@ const MAX_RESULTS: usize = 50;
     version,
     about = "Find and kill processes by port or fuzzy query"
 )]
-#[command(group(ArgGroup::new("mode").required(true).args(&["port", "fuzzy"])))]
+#[command(
+    group(
+        ArgGroup::new("mode")
+            .required(true)
+            .multiple(false)
+            .args(&["port", "fuzzy", "port_arg"])
+    )
+)]
 struct Args {
     #[arg(long)]
     port: Option<u16>,
     #[arg(long, value_name = "QUERY")]
     fuzzy: Option<String>,
+    #[arg(value_name = "PORT", value_parser = clap::value_parser!(u16))]
+    port_arg: Option<u16>,
     #[arg(long, help = "Send SIGKILL instead of SIGTERM")]
     force: bool,
 }
@@ -65,10 +75,14 @@ fn main() {
 fn run() -> Result<()> {
     let args = Args::parse();
 
-    match (args.port, args.fuzzy) {
+    let port = args.port.or(args.port_arg);
+
+    match (port, args.fuzzy) {
         (Some(port), None) => handle_port(port, args.force),
         (None, Some(query)) => handle_fuzzy(query, args.force),
-        _ => Err(anyhow!("exactly one of --port or --fuzzy is required")),
+        _ => Err(anyhow!(
+            "exactly one of --port, --fuzzy, or PORT is required"
+        )),
     }
 }
 
@@ -136,12 +150,6 @@ fn handle_fuzzy(query: String, force: bool) -> Result<()> {
 
     let port_label = format_ports_label(&candidate.ports);
     let target = format_target_label(&candidate.name, candidate.pid, port_label.as_deref());
-    let prompt = format!("Kill {target}? [y/N]: ");
-    if !confirm(&prompt)? {
-        println!("cancelled");
-        return Ok(());
-    }
-
     attempt_kill(candidate.pid, force, &target)
 }
 
@@ -320,6 +328,11 @@ fn run_fuzzy_tui(query: &str, candidates: &[Candidate]) -> io::Result<Option<Can
     result
 }
 
+enum UiMode {
+    Table,
+    Confirm { selected: usize },
+}
+
 fn tui_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     query: &str,
@@ -327,6 +340,7 @@ fn tui_loop(
 ) -> io::Result<Option<Candidate>> {
     let mut state = TableState::default();
     state.select(Some(0));
+    let mut mode = UiMode::Table;
 
     loop {
         terminal.draw(|frame| {
@@ -399,36 +413,108 @@ fn tui_loop(
 
             frame.render_stateful_widget(table, chunks[0], &mut state);
 
-            let help = Paragraph::new("j/k or arrows to move, Enter to select, q/Esc to quit")
+            let help = Paragraph::new("j/k or arrows to move, Enter to confirm, q/Esc to quit")
                 .block(Block::default());
             frame.render_widget(help, chunks[1]);
+
+            if let UiMode::Confirm { selected } = &mode {
+                if let Some(candidate) = candidates.get(*selected) {
+                    let port_label = format_ports_label(&candidate.ports);
+                    let target =
+                        format_target_label(&candidate.name, candidate.pid, port_label.as_deref());
+                    let modal_area = centered_rect(55, 20, size);
+
+                    frame.render_widget(Clear, modal_area);
+                    let block = Block::default().title("Confirm").borders(Borders::ALL);
+                    let inner = block.inner(modal_area);
+                    frame.render_widget(block, modal_area);
+
+                    let layout = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Min(1),
+                            Constraint::Length(1),
+                        ])
+                        .split(inner);
+
+                    let message = Paragraph::new(Line::from(Span::raw(format!("Kill {target}?"))))
+                    .alignment(Alignment::Center);
+                    frame.render_widget(message, layout[0]);
+
+                    let subtitle = Paragraph::new(Line::from(Span::styled(
+                        "Press Esc to cancel",
+                        Style::default()
+                            .add_modifier(Modifier::DIM)
+                            .add_modifier(Modifier::SLOW_BLINK),
+                    )))
+                    .alignment(Alignment::Center);
+                    frame.render_widget(subtitle, layout[1]);
+
+                    let yes = Paragraph::new(Line::from(Span::styled(
+                        " Yes ",
+                        Style::default().add_modifier(Modifier::REVERSED),
+                    )))
+                    .alignment(Alignment::Center);
+                    frame.render_widget(yes, layout[3]);
+                }
+            }
         })?;
 
         if event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = event::read()? {
                 let total = candidates.len() + 1;
                 let selected = state.selected().unwrap_or(0);
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        let next = if selected + 1 >= total {
-                            selected
-                        } else {
-                            selected + 1
-                        };
-                        state.select(Some(next));
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        let next = if selected == 0 { 0 } else { selected - 1 };
-                        state.select(Some(next));
-                    }
-                    KeyCode::Enter => {
-                        if selected >= candidates.len() {
-                            return Ok(None);
+                let mut next_mode: Option<UiMode> = None;
+                let mut result: Option<Option<Candidate>> = None;
+
+                match &mut mode {
+                    UiMode::Table => match key.code {
+                        KeyCode::Char('q') | KeyCode::Esc => result = Some(None),
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let next = if selected + 1 >= total {
+                                selected
+                            } else {
+                                selected + 1
+                            };
+                            state.select(Some(next));
                         }
-                        return Ok(Some(candidates[selected].clone()));
-                    }
-                    _ => {}
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            let next = if selected == 0 { 0 } else { selected - 1 };
+                            state.select(Some(next));
+                        }
+                        KeyCode::Enter => {
+                            if selected >= candidates.len() {
+                                result = Some(None);
+                            } else {
+                                next_mode = Some(UiMode::Confirm { selected });
+                            }
+                        }
+                        _ => {}
+                    },
+                    UiMode::Confirm { selected } => match key.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') => {
+                            result = Some(Some(candidates[*selected].clone()))
+                        }
+                        KeyCode::Char('n')
+                        | KeyCode::Char('N')
+                        | KeyCode::Esc
+                        | KeyCode::Char('q') => {
+                            next_mode = Some(UiMode::Table);
+                        }
+                        KeyCode::Enter => {
+                            result = Some(Some(candidates[*selected].clone()))
+                        }
+                        _ => {}
+                    },
+                }
+
+                if let Some(next_mode) = next_mode {
+                    mode = next_mode;
+                }
+                if let Some(result) = result {
+                    return Ok(result);
                 }
             }
         }
@@ -525,6 +611,28 @@ fn format_ports_label(ports: &str) -> Option<String> {
     } else {
         Some(format!("port {}", trimmed))
     }
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, rect: Rect) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(rect);
+
+    let horizontal = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1]);
+
+    horizontal[1]
 }
 
 fn collect_listening_ports_by_pid() -> Result<HashMap<u32, Vec<u16>>> {
