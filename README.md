@@ -19,7 +19,7 @@ cp target/release/killer ~/bin/killer
 
 Or with the Makefile.
 ```bash
-make for\:nic
+make for:nic
 ```
 
 ## Usage
