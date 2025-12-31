@@ -1,4 +1,4 @@
-# killer
+# 🐋 Killer
 
 Find and kill processes by port or fuzzy match, with a fast TUI.
 
@@ -8,7 +8,7 @@ Find and kill processes by port or fuzzy match, with a fast TUI.
 - Includes a confirmation modal to accidental kills
 
 ## Build for Nic Laflamme
-- I store my custom binaries in ~/bin.
+- I store my custom binaries in `~/bin`
 - If you have `~/bin` in your path, you can build the program with `make for:nic`.
 
 ## Install
