@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::{ArgGroup, Parser};
 use crossterm::{
     event::{self, Event, KeyCode},
@@ -8,7 +8,7 @@ use crossterm::{
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState, get_sockets_info};
-use nix::sys::signal::{kill, Signal};
+use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid as NixPid;
 use ratatui::{
     prelude::*,
@@ -242,9 +242,7 @@ fn build_candidates(
 ) -> Vec<Candidate> {
     let matcher = SkimMatcherV2::default().ignore_case();
     let mut candidates = Vec::new();
-    let self_pid = sysinfo::get_current_pid()
-        .ok()
-        .map(|pid| pid.as_u32());
+    let self_pid = sysinfo::get_current_pid().ok().map(|pid| pid.as_u32());
 
     for (pid, process) in system.processes() {
         if Some(pid.as_u32()) == self_pid {
@@ -440,7 +438,7 @@ fn tui_loop(
                         .split(inner);
 
                     let message = Paragraph::new(Line::from(Span::raw(format!("Kill {target}?"))))
-                    .alignment(Alignment::Center);
+                        .alignment(Alignment::Center);
                     frame.render_widget(message, layout[0]);
 
                     let subtitle = Paragraph::new(Line::from(Span::styled(
@@ -503,9 +501,7 @@ fn tui_loop(
                         | KeyCode::Char('q') => {
                             next_mode = Some(UiMode::Table);
                         }
-                        KeyCode::Enter => {
-                            result = Some(Some(candidates[*selected].clone()))
-                        }
+                        KeyCode::Enter => result = Some(Some(candidates[*selected].clone())),
                         _ => {}
                     },
                 }
@@ -648,18 +644,12 @@ fn collect_listening_ports_by_pid() -> Result<HashMap<u32, Vec<u16>>> {
                     continue;
                 }
                 for pid in socket.associated_pids {
-                    ports_by_pid
-                        .entry(pid)
-                        .or_default()
-                        .insert(tcp.local_port);
+                    ports_by_pid.entry(pid).or_default().insert(tcp.local_port);
                 }
             }
             ProtocolSocketInfo::Udp(udp) => {
                 for pid in socket.associated_pids {
-                    ports_by_pid
-                        .entry(pid)
-                        .or_default()
-                        .insert(udp.local_port);
+                    ports_by_pid.entry(pid).or_default().insert(udp.local_port);
                 }
             }
         }
